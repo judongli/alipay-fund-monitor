@@ -1896,6 +1896,84 @@ function renderGroupDetail(group, groups) {
 // ---------- 导航 / 采集 ----------
 function validBounds(b) { return b && b.bottom > b.top && b.top >= 0 && b.top <= device.height && (b.bottom - b.top) >= 10; }
 function clickableAncestor(w) { var cur = w; for (var i = 0; i < 8 && cur; i++) { var c = false; try { c = cur.clickable(); } catch (e) {} if (c) return cur; cur = cur.parent(); } return w; }
+// 策略悬浮窗可能覆盖支付宝金额框。打包运行时 floaty.window 的 setTouchable(false)
+// 仍会拦截触摸，因此坐标点击前把悬浮窗临时移到屏幕另一半，点击后再恢复原位。
+function clickWithFloatyPassThrough(x, y) {
+    var w = fw, moved = false;
+    try {
+        if (w && typeof w.setPosition === "function") {
+            var awayY = y < device.height / 2 ? Math.floor(device.height * 0.67) : 80;
+            w.setPosition(fx, awayY); moved = true; sleep(120);
+        }
+        return click(x, y) !== false;
+    } finally {
+        if (moved) {
+            sleep(220);
+            try { w.setPosition(fx, fy); } catch (e) { console.log("FLOATY 恢复位置失败=" + e); }
+        }
+    }
+}
+// 支付宝数字键盘在不同版本/页面暴露的无障碍属性不一致:
+// 有时数字在 text,有时只在 desc,新版常只保留稳定资源 id(au_num_0..9)。
+// 统一按 id → desc → text 查找,并点击 clickable 祖先;避免对不可点击的数字 TextView 调 click()。
+function findKeypadKey(ch, timeout) {
+    var end = new Date().getTime() + (timeout || 2500);
+    var suffixes = ch === "." ? ["dot", "point"] : [ch];
+    do {
+        var key = null;
+        for (var i = 0; i < suffixes.length && !key; i++) {
+            key = id("com.alipay.mobile.antui:id/au_num_" + suffixes[i]).findOne(120);
+        }
+        if (!key) key = desc(ch).findOne(120);
+        if (!key) key = text(ch).findOne(120);
+        if (key) {
+            var b = null; try { b = key.bounds(); } catch (e) {}
+            if (validBounds(b)) return key;
+        }
+        sleep(80);
+    } while (new Date().getTime() < end);
+    return null;
+}
+function tapKeypadKey(ch, timeout) {
+    var key = findKeypadKey(ch, timeout);
+    if (!key) return false;
+    var target = clickableAncestor(key);
+    try { if (target.click() !== false) return true; } catch (e) {}
+    var b = null;
+    try { b = target.bounds(); } catch (e2) {}
+    if (!validBounds(b)) { try { b = key.bounds(); } catch (e3) {} }
+    if (!validBounds(b)) return false;
+    return click(Math.floor((b.left + b.right) / 2), Math.floor((b.top + b.bottom) / 2)) !== false;
+}
+function enterKeypadValue(value, keyLabel, delay) {
+    value = "" + value;
+    for (var i = 0; i < value.length; i++) {
+        var ch = value.charAt(i);
+        if (!tapKeypadKey(ch, 2500)) throw new Error((keyLabel || "数字") + "键「" + ch + "」未找到(id/desc/text 均未命中)");
+        sleep(delay || 180);
+    }
+}
+// EditText.click() 在支付宝 H5 页面不会可靠弹出键盘，只能坐标点。
+// 每次坐标点均让悬浮窗临时穿透，并以首位数字键出现作为“已真正聚焦”的判据。
+function focusEditAndWaitKeypad(edit, value, fieldLabel) {
+    var firstCh = ("" + value).charAt(0);
+    for (var attempt = 1; attempt <= 3; attempt++) {
+        var cur = edit;
+        if (attempt > 1) cur = className("android.widget.EditText").findOne(900) || edit;
+        var b = null; try { b = cur.bounds(); } catch (e) {}
+        if (validBounds(b)) {
+            clickWithFloatyPassThrough(Math.floor((b.left + b.right) / 2), Math.floor((b.top + b.bottom) / 2));
+            if (findKeypadKey(firstCh, attempt === 1 ? 2500 : 3500)) {
+                if (attempt > 1) console.log("KEYPAD " + (fieldLabel || "输入框") + " 第" + attempt + "次聚焦成功");
+                return true;
+            }
+        }
+        var act = "?"; try { act = currentActivity(); } catch (e2) {}
+        console.log("KEYPAD " + (fieldLabel || "输入框") + " 第" + attempt + "次未就绪 act=" + act);
+        sleep(250);
+    }
+    return false;
+}
 function tapSmart(t) {
     if (!text(t).findOne(FIND_TO)) { status("⚠️ 找不到「" + t + "」"); return false; }
     var col = text(t).find(), pick = null;
@@ -2029,13 +2107,8 @@ function pay(pwd) {
     // 指纹页:点"使用密码"切到数字键盘(若有该入口)
     var usePwd = text("使用密码").findOne(3000) || textContains("使用密码").findOne(2000);
     if (usePwd) { usePwd.click(); sleep(1200); }
-    // 逐位点数字键
-    for (var i = 0; i < pwd.length; i++) {
-        var ch = pwd.charAt(i);
-        var key = text(ch).findOne(2000);
-        if (key) { key.click(); sleep(220); }
-        else throw new Error("密码键「" + ch + "」未找到");
-    }
+    // 逐位点数字键(id/desc/text 多策略,兼容支付宝键盘无障碍属性变化)
+    enterKeypadValue(pwd, "密码数字", 220);
     sleep(1200);
     // 输完 6 位通常自动提交;若有"确认支付"按钮则点
     var sub = text("确认支付").findOne(1500) || textMatches(/^确\s*定$/).findOne(1000);
@@ -2113,14 +2186,10 @@ function buy(o) {
         if (codeNode) audit.code = codeNode.text();
         var edit = className("android.widget.EditText").findOne(3000);
         if (!edit) throw new Error("金额输入框未找到");
-        var eb = edit.bounds(); click(Math.floor((eb.left + eb.right) / 2), Math.floor((eb.top + eb.bottom) / 2)); sleep(900);  // 坐标点击弹键盘(edit.click 不弹)
-        var amt = "" + o.amount;
-        for (var ai = 0; ai < amt.length; ai++) {
-            var ch = amt.charAt(ai);
-            var key = text(ch).findOne(2000);
-            if (key) { key.click(); sleep(180); }
-            else throw new Error("数字键「" + ch + "」未找到");
+        if (!focusEditAndWaitKeypad(edit, o.amount, "买入金额框")) {
+            throw new Error("数字键「" + ("" + o.amount).charAt(0) + "」未找到(id/desc/text 均未命中，金额框重试3次)");
         }
+        enterKeypadValue(o.amount, "数字", 180);
         sleep(500);
         tapRe(UI.BTN_CONFIRM); sleep(2500);
         // 支付确认页检测:密码页/指纹页/验证身份页都算"到达支付前"(dry-run 在此停)
@@ -2215,9 +2284,10 @@ function sell(o) {
         }
         var edit = className("android.widget.EditText").findOne(3000);
         if (!edit) throw new Error("卖出份额输入框未找到");
-        var eb = edit.bounds(); click(Math.floor((eb.left + eb.right) / 2), Math.floor((eb.top + eb.bottom) / 2)); sleep(900);
-        var sh = "" + o.shares;
-        for (var si = 0; si < sh.length; si++) { var ch = sh.charAt(si); var key = text(ch).findOne(2000); if (key) { key.click(); sleep(180); } else throw new Error("数字键「" + ch + "」未找到"); }
+        if (!focusEditAndWaitKeypad(edit, o.shares, "卖出份额框")) {
+            throw new Error("数字键「" + ("" + o.shares).charAt(0) + "」未找到(id/desc/text 均未命中，份额框重试3次)");
+        }
+        enterKeypadValue(o.shares, "数字", 180);
         sleep(500);
         tapRe(UI.BTN_CONFIRM); sleep(2500);
         // 支付确认页检测:密码页/指纹页/验证身份页都算"到达支付前"(dry-run 在此停)
