@@ -43,6 +43,24 @@ F:\android-sdk\platform-tools\adb.exe -s debfb5ac install -r --bypass-low-target
 
 AutoX 根据 `build.build_id` 决定是否更新私有目录内缓存的脚本。构建以脚本内容生成新的 build_id，避免覆盖安装后继续运行旧脚本。应用配置使用原来的 storages，持仓仍存原来的 Download/alipay_funds.json。
 
+### 在 macOS 上只重打包脚本
+
+仅修改 `main.js` 时，无需 Android SDK，可直接在 macOS 上用 `build-mac.py` 从手机已装 APK 提取底包并重签（改 Java / manifest / 资源仍需用上面的 Windows `build.py`）：
+
+```bash
+# 仅打包并执行 4 项核对（默认不安装，产物与依赖放在被忽略的 release/mac-build/）
+python3 tools/automation-bridge/build-mac.py
+
+# 核对全部通过后保留数据覆盖安装（可按需加 --serial <serial> 或 --java-home <jdk>）
+python3 tools/automation-bridge/build-mac.py --install
+```
+
+前置条件：本机已装 OpenJDK 17+ 与 `adb`，手机已通过无线/USB 调试连接且已安装 `com.goz.fundmonitor`（底包自动取自手机，首次运行会自动下载并校验 TinySign 0.9 及 Maven 依赖）。
+
+注意事项：
+- 覆盖安装要求签名证书 SHA-256 与底包一致，脚本在安装前会强制校验 4 项门槛；失败时切勿卸载或 `pm clear`。
+- 手机端桥进程 `com.goz.fundmonitor:fund_automation` 会独占 UiAutomation；如需用 `adb shell uiautomator dump` 导出控件树排查页面，需先结束该进程（重新打开基金辅助会自动重建）。
+
 ## 实现与限制
 
 - 应用通过 Binder 调用 Shizuku UserService。Android SELinux 禁止普通应用直接连接 shell 进程的本地套接字；套接字仅保留用于已授权 ADB 调试。
