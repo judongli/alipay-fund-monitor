@@ -1974,11 +1974,52 @@ function focusEditAndWaitKeypad(edit, value, fieldLabel) {
     }
     return false;
 }
+// 支付宝新版部分按钮(如基金页底部「持有」)text 为空、名称在 content-desc,统一合并 text/desc 查找
+function labelNodes(t) {
+    var out = [], seen = {};
+    function append(col) {
+        if (!col) return;
+        for (var i = 0; i < col.size(); i++) {
+            var w = col.get(i);
+            if (!w) continue;
+            var b = null; try { b = w.bounds(); } catch (e) {}
+            var idv = ""; try { idv = w.id() || ""; } catch (e) {}
+            var tv = ""; try { tv = w.text() || ""; } catch (e) {}
+            var dv = ""; try { dv = w.desc() || ""; } catch (e) {}
+            var key = (b ? (b.left + "," + b.top + "," + b.right + "," + b.bottom) : "") + "|" + idv + "|" + tv + "|" + dv;
+            if (seen[key]) continue;
+            seen[key] = 1;
+            out.push(w);
+        }
+    }
+    try { append(text(t).find()); } catch (e) {}
+    try { append(desc(t).find()); } catch (e) {}
+    return out;
+}
+function findLabel(t, timeout) {
+    var end = new Date().getTime() + (timeout == null ? FIND_TO : timeout);
+    do {
+        var nodes = labelNodes(t);
+        if (nodes.length > 0) return nodes[0];
+        var rem = end - new Date().getTime();
+        if (rem <= 0) break;
+        sleep(Math.min(100, rem));
+    } while (new Date().getTime() < end);
+    return null;
+}
 function tapSmart(t) {
-    if (!text(t).findOne(FIND_TO)) { status("⚠️ 找不到「" + t + "」"); return false; }
-    var col = text(t).find(), pick = null;
-    for (var i = 0; i < col.size(); i++) { if (validBounds(col.get(i).bounds())) { pick = col.get(i); break; } }
-    if (!pick) pick = col.get(0);
+    var first = findLabel(t, FIND_TO);
+    if (!first) { status("⚠️ 找不到「" + t + "」"); return false; }
+    var nodes = labelNodes(t), pick = null, fallbackValid = null;
+    for (var i = 0; i < nodes.length; i++) {
+        var w = nodes[i], wb = null, wc = false;
+        try { wb = w.bounds(); } catch (e) {}
+        if (!validBounds(wb)) continue;
+        if (!fallbackValid) fallbackValid = w;
+        try { wc = !!w.clickable(); } catch (e) {}
+        if (wc) { pick = w; break; }
+    }
+    if (!pick) pick = fallbackValid || nodes[0] || first;
     var b = pick.bounds(); if (!validBounds(b)) b = clickableAncestor(pick).bounds();
     click(Math.floor((b.left + b.right) / 2), Math.floor((b.top + b.bottom) / 2));
     status("✓ 点「" + t + "」"); return true;
@@ -2007,13 +2048,19 @@ function openFundPage() {
     settle();
     for (var i = 0; i < 8; i++) {
         if (onLicaiPage()) break;
-        if (text("理财").findOne(700)) { tapSmart("理财"); sleep(WAIT); continue; }
+        if (findLabel("理财", 700)) { tapSmart("理财"); sleep(WAIT); continue; }
         back(); sleep(1500);
         if (!isInAlipay()) { try { app.launchPackage(PKG); } catch (e) {} waitPkg(4000); }
     }
     if (!onLicaiPage()) throw new Error("未能到达理财页,请手动进支付宝「理财」页后重试");
-    tapSmart("基金"); sleep(WAIT); settle();
-    tapSmart("持有"); sleep(LOAD_WAIT); settle();
+    if (!tapSmart("基金")) throw new Error("未能点到「基金」,请手动进支付宝「基金」页后重试");
+    sleep(WAIT); settle();
+    if (!tapSmart("持有")) throw new Error("未能点到「持有」,请手动进支付宝「基金-持有」页后重试");
+    sleep(LOAD_WAIT); settle();
+    if (!onHoldPage(3000)) {
+        sleep(LOAD_WAIT);
+        if (!onHoldPage(3000)) throw new Error("进入持有页失败,请手动进支付宝「基金-持有」页后重试");
+    }
 }
 function num(re, t) { var m = re.exec(t); return m ? +m[1] : null; }
 function parseFund(t) {
@@ -2130,7 +2177,13 @@ function backToHoldPage() {
     sleep(1500);
     for (var j = 0; j < 8; j++) {
         if (onHoldPage(800)) return true;
-        if (onLicaiPage()) { tapSmart("基金"); sleep(WAIT); settle(); tapSmart("持有"); sleep(LOAD_WAIT); settle(); return onHoldPage(1500); }
+        if (onLicaiPage()) {
+            if (!tapSmart("基金")) return false;
+            sleep(WAIT); settle();
+            if (!tapSmart("持有")) return false;
+            sleep(LOAD_WAIT); settle();
+            return onHoldPage(1500);
+        }
         back(); sleep(1200);
         if (!isInAlipay()) { try { app.launchPackage(PKG); } catch (e) {} waitPkg(4000); }
     }
