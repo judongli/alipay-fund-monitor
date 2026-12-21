@@ -2091,6 +2091,30 @@ function parseHdr(texts) {
     });
     return h;
 }
+function deriveHdrFromFunds(hdr, funds) {
+    var out = {
+        total: hdr && hdr.total != null ? hdr.total : null,
+        yProfit: hdr && hdr.yProfit != null ? hdr.yProfit : null,
+        hProfit: hdr && hdr.hProfit != null ? hdr.hProfit : null,
+        cProfit: hdr && hdr.cProfit != null ? hdr.cProfit : null,
+        pending: hdr && hdr.pending != null ? hdr.pending : null
+    };
+    if (!funds || !funds.length) return out;
+    var needTotal = out.total === null, needY = out.yProfit === null, needH = out.hProfit === null;
+    if (!needTotal && !needY && !needH) return out;
+    var sumT = 0, sumY = 0, sumH = 0;
+    for (var i = 0; i < funds.length; i++) {
+        var f = funds[i] || {};
+        sumT += (typeof f.amount === "number" && isFinite(f.amount)) ? f.amount : 0;
+        sumY += (typeof f.yesterday === "number" && isFinite(f.yesterday)) ? f.yesterday : 0;
+        sumH += (typeof f.holding === "number" && isFinite(f.holding)) ? f.holding : 0;
+    }
+    if (needTotal) out.total = Math.round(sumT * 100) / 100 || 0;
+    if (needY) out.yProfit = Math.round(sumY * 100) / 100 || 0;
+    if (needH) out.hProfit = Math.round(sumH * 100) / 100 || 0;
+    out.derived = true;
+    return out;
+}
 function parseFunds(texts) {
     var funds = [], seen = {};
     texts.forEach(function (t) {
@@ -2108,7 +2132,7 @@ function collectFunds() {
     var allT = allTexts();
     var funds = parseFunds(allT);
     if (funds.length === 0) { sleep(1500); allT = allTexts(); funds = parseFunds(allT); } // 兜底再扫一次
-    return { hdr: parseHdr(allT), funds: funds, ts: new Date().getTime() };
+    return { hdr: deriveHdrFromFunds(parseHdr(allT), funds), funds: funds, ts: new Date().getTime() };
 }
 function saveData(d) { try { files.ensureDir(DATA_FILE); files.write(DATA_FILE, JSON.stringify(d)); } catch (e) { console.log("保存失败 " + e); } }
 function loadData() { try { if (files.exists(DATA_FILE)) return JSON.parse(files.read(DATA_FILE)); } catch (e) {} return null; }
